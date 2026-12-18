@@ -1,0 +1,133 @@
+version: "3.8"
+
+services:
+  __APP_ID__:
+    # scrmux: a unified, zero-client streaming hub in a single
+    # container (Android via scrcpy, Sunshine/Wolf GameStream, VNC,
+    # headless Linux desktops, RK3588 HDMI feeds in one web
+    # dashboard), packaged unmodified from the official
+    # dukihiroi/scrmux Docker Hub image, version-pinned to the
+    # 2.6.7 tag, not latest. AGPL-3.0 licensed (see
+    # upstream-LICENSE.txt; confirmed from the upstream GitHub
+    # repository scrmux/scrmux, LICENSE file, 2026-12-19).
+    # One container, one published port: only the web UI (8081
+    # inside the container) is published, at <NAS>:19524.
+    # No external database is used: config.yml, the SQLite device
+    # database, accounts, JWT/MCP secrets and TLS material all
+    # live in the /data volume below. Deleting the app data folder
+    # deletes the whole device list and account setup; back it up
+    # before upgrading.
+    image: dukihiroi/scrmux:2.6.7
+    container_name: __APP_ID__
+    restart: unless-stopped
+    environment:
+      # LISTEN=0.0.0.0:8081 is REQUIRED in bridge mode. The
+      # upstream default listen address is 127.0.0.1:8081 (README,
+      # config.yml options), which a published port mapping could
+      # not reach. The upstream Docker quickstart sets the same
+      # value (TLS=true, LISTEN=0.0.0.0:8081).
+      - LISTEN=0.0.0.0:8081
+      # DATA_DIR=/data is REQUIRED. The image default is a relative
+      # ./data under its /scrmux workdir, so without this the state
+      # would land in the container layer and vanish on recreate.
+      # /data is the single bind below, owned by uid 1000.
+      - DATA_DIR=/data
+      # HOME=/data is REQUIRED for uid 1000: the adb server writes
+      # $HOME/.android, and the image default HOME=/root is not
+      # writable as uid 1000.
+      - HOME=/data
+      # TLS=true follows the upstream Docker quickstart and the
+      # binary quickstart (./scrmux --tls, visit
+      # https://<ip>:8081). The app serves embedded TLS with a
+      # self-signed certificate, so the browser warns about the
+      # certificate on first visit; that is expected and is
+      # disclosed in the .lang in all 26 languages. TLS matters
+      # here because the upstream README states an HTTPS context
+      # is required for WebSR super resolution, clipboard sync
+      # and WebSocket streaming mode. If the boot check shows
+      # the embedded TLS certificate cannot be created as uid
+      # 1000, fall back to TLS=false and a plain-HTTP healthcheck
+      # (see the healthcheck comment below).
+      - TLS=true
+      # No secrets are set here on purpose. jwt_secret and
+      # mcp_secret are auto-generated into /data/config.yml on
+      # first start (upstream README: newly generated
+      # configurations include a random mcp_secret; if empty,
+      # /mcp is unavailable). A literal secret must never be
+      # baked into the package.
+    # The TOS app data folder holds everything that must persist:
+    # /data (config.yml, the SQLite device database, accounts,
+    # generated secrets and TLS material). The upstream README
+    # mounts ./data:/scrmux/data in its host-network quickstart;
+    # this package mounts the app data folder at /data instead,
+    # per the packaging brief for the 2.6.7 image. THE BOOT CHECK
+    # MUST CONFIRM the 2.6.7 image actually keeps its data in
+    # /data (image entrypoint / WORKDIR): if the image writes to
+    # /scrmux/data instead, this mount is silently ignored and
+    # all state is lost on recreate. See research/
+    # terramaster-apps-909-packaging.md.
+    volumes:
+      - /Volume1/DockerAppData/__APP_ID__/data:/data
+    # Web UI only (8081 inside the container) at
+    # https://<NAS>:19524/. This is the only published port.
+    # The connection uses the app's embedded TLS with a
+    # self-signed certificate: expect a browser certificate
+    # warning on first visit. No fixed default login is
+    # documented upstream: first-run administrator setup is
+    # [UNCONFIRMED] (see the .lang); upstream documents password
+    # reset with ./scrmux -D ./data --reset-password <username>.
+    # NOTE: the upstream Docker quickstart uses network_mode:
+    # host. This package deliberately does NOT use host
+    # networking (TOS packages publish ports instead). That has
+    # a functional cost the parent must judge: device discovery
+    # (mDNS for Android pairing and GameStream hosts) and the
+    # WebRTC UDP media range (config.yml udp_range_start /
+    # udp_range_end) may be limited or unreachable in bridge
+    # mode. No extra ports are added here; see research/
+    # terramaster-apps-909-packaging.md for the options.
+    ports:
+      - "19524:8081"
+    # user: "1000:1000" is DELIBERATE (V1 remediation) and
+    # provisional. The upstream image is a single Go binary with
+    # no documented USER directive and no entrypoint script in
+    # the public README; the binary is expected to run directly.
+    # All writes go to the /data volume above, so uid 1000 is
+    # expected to work; actual non-root startup is still TO BE
+    # CONFIRMED by the live boot check. No entrypoint override
+    # is set here: if the boot check shows the image entrypoint
+    # needs root-only steps (for example writing outside /data,
+    # binding a privileged port, or auto-downloading adb), the
+    # fix is a wrapper, not a silent return to root -- see
+    # research/terramaster-apps-909-packaging.md. The app needs
+    # no root-only operation for its core path: port 8081 is
+    # unprivileged. No privileged mode, host networking or
+    # device access is requested. This non-root user is
+    # disclosed in the .lang in all 26 languages and in the
+    # submission Remarks. The Linux desktop backend that needs
+    # Xorg may require root (upstream README) and is therefore
+    # not available in this package; Android, GameStream and VNC
+    # backends do not need root.
+    user: "1000:1000"
+    # Healthcheck: the image ships no HEALTHCHECK, so the web UI is
+    # probed instead. The image has NO curl (verified against the
+    # 2.6.7 image layers 2026-12-19: only busybox wget exists), so
+    # the probe uses wget with --no-check-certificate (self-signed
+    # certificate, TLS=true). /ping is the unauthenticated health
+    # endpoint (200 {"message":"pong over HTTPS"}); / itself only
+    # 302-redirects to the auth-guarded /console, so it is not a
+    # clean probe. A --version probe is not used: there is no
+    # documented version flag for the server.
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --no-check-certificate -O /dev/null https://127.0.0.1:8081/ping || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    # NO custom command or entrypoint override (deliberate). The
+    # stock image entrypoint runs the scrmux binary unchanged;
+    # LISTEN and TLS above are the only runtime configuration.
+
+x-app-meta:
+  web:
+    port: 19524
+    protocol: https
